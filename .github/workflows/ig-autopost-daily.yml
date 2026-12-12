@@ -2,17 +2,26 @@ name: Instagram Friday roundup
 
 # One post a week: "What's Happening This Weekend" (Fri–Sun), published Friday.
 #
-# GitHub often starts scheduled jobs hours late, so Friday has a primary and a
-# backup run. The script posts at most once per Friday (it checks ig_post_log),
-# skips quietly only when a post already exists, and fails loudly (GitHub email +
-# ALERT_EMAIL) if the post is missed. Thursday's preflight renders the roundup
-# and checks the publish API so a broken pipeline is caught a day early.
+# GitHub starts scheduled jobs hours late here: 4 to 8 hours through November,
+# and on Dec 12 2026 both Friday runs began after midnight on Saturday. So the
+# roundup fires five times on Friday, from 12:23 AM to 3:23 PM Denver. A run that
+# starts before noon exits quietly; the first one to start between noon and
+# 9 PM posts; later ones see the post in ig_post_log and stand down. If GitHub
+# starts every run after 9 PM, the run fails loudly (GitHub email + ALERT_EMAIL).
+# Thursday's preflight renders the roundup and checks the publish API so a
+# broken pipeline is caught a day early.
 
 on:
   schedule:
-    - cron: '23 12 * * 5' # Friday 12:23 PM Denver — primary
+    - cron: '23 0 * * 5' # Friday 12:23 AM Denver — catches a start delayed 12 to 20 hours
       timezone: America/Denver
-    - cron: '23 15 * * 5' # Friday 3:23 PM Denver — backup if the primary was delayed or failed
+    - cron: '23 4 * * 5' # Friday 4:23 AM Denver — catches an 8 to 16 hour delay
+      timezone: America/Denver
+    - cron: '23 8 * * 5' # Friday 8:23 AM Denver — catches a 4 to 12 hour delay
+      timezone: America/Denver
+    - cron: '23 12 * * 5' # Friday 12:23 PM Denver — posts if GitHub is on time
+      timezone: America/Denver
+    - cron: '23 15 * * 5' # Friday 3:23 PM Denver — backup if an earlier run failed
       timezone: America/Denver
     - cron: '41 10 * * 4' # Thursday 10:41 AM Denver — preflight, never publishes
       timezone: America/Denver
