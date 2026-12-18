@@ -253,6 +253,10 @@ async function fetchAllEvents() {
       console.error(`❌ API error: HTTP ${resp.status}`)
       break
     }
+    const contentType = resp.headers.get('content-type') || ''
+    if (!contentType.includes('json')) {
+      throw new Error(`NHCC returned a web page instead of event data (HTTP ${resp.status}, ${contentType || 'no content type'}). The site may be blocking automated requests, or its events API moved.`)
+    }
     const data = await resp.json()
     const events = data.events || []
     if (events.length === 0) break

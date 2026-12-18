@@ -25,6 +25,8 @@ jobs:
     name: Refresh and build static calendar
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      failed_sources: ${{ steps.refresh.outputs.failed_sources }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,6 +41,7 @@ jobs:
         run: npm ci --legacy-peer-deps --ignore-scripts
 
       - name: Refresh event feeds without model calls
+        id: refresh
         if: github.event_name == 'schedule' || !inputs.snapshot_only
         working-directory: v2
         env:
@@ -49,9 +52,22 @@ jobs:
           EVENTBRITE_TOKEN: ${{ secrets.EVENTBRITE_TOKEN }}
         run: |
           set -euo pipefail
+          # One broken feed must not stop the whole refresh (NHCC alone blocked the
+          # Dec 4 and Dec 11 builds). A failed feed keeps its existing events, the
+          # calendar still builds and publishes, and the "Report failed feeds" job
+          # fails the run afterwards so the email still arrives.
+          failed=""
+          # SeatGeek saves ~1,000 events one at a time and passed 180s on Dec 18,
+          # so it gets a longer limit than the other feeds.
           for source in ticketmaster seatgeek eventbrite nhcc; do
-            timeout 180s node "scripts/import-$source.mjs"
+            limit=180s
+            [ "$source" = seatgeek ] && limit=480s
+            if ! timeout "$limit" node "scripts/import-$source.mjs"; then
+              echo "::warning::The $source import failed; its existing events were kept."
+              failed="$failed $source"
+            fi
           done
+          echo "failed_sources=${failed# }" >> "$GITHUB_OUTPUT"
           timeout 720s node scripts/scrape-abqtodo.mjs --api-only || echo "::warning::ABQtodo community feed did not complete."
           timeout 180s node scripts/scrape-amp-concerts.mjs || echo "::warning::AMP community feed did not complete."
           timeout 90s node scripts/cleanup-events.mjs --skip-purge
@@ -125,6 +141,20 @@ jobs:
             echo "::error::CLOUDFLARE_PAGES_TOKEN expires in $days days. Roll it in Cloudflare (My Profile > API Tokens > abq-unplugged-pages-deploy > Roll) and update the GitHub secret."
             exit 1
           fi
+
+  feed-report:
+    name: Report failed feeds
+    needs: [weekly, publish]
+    if: always() && needs.weekly.outputs.failed_sources != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Fail the run when a feed import failed
+        env:
+          FAILED: ${{ needs.weekly.outputs.failed_sources }}
+        run: |
+          echo "::error::These event feeds failed and kept last week's events: $FAILED"
+          exit 1
 
   keepalive:
     # GitHub switches off scheduled workflows in a public repo after 60 days with

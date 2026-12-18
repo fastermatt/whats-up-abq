@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { adminFetch, fallbackCaption, formatTime, parseCaptionResponse, resolveCaption, selectEvents } from './ig-autopost.mjs'
+import { adminFetch, fallbackCaption, formatTime, fridayRunTiming, parseCaptionResponse, resolveCaption, selectEvents } from './ig-autopost.mjs'
 import { fitTitle } from './ig-weekend-roundup.mjs'
 
 test('accepts the preferred plain-text caption format', () => {
@@ -193,4 +193,19 @@ test('admin publish refuses redirects to unknown hosts', async () => {
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+test('Friday roundup timing tolerates GitHub starting scheduled runs hours late', () => {
+  // Fri Dec 11 2026, Denver is UTC-7 in December.
+  assert.deepEqual(fridayRunTiming('2026-12-10', '2026-12-11T05:00:00.000Z'), { phase: 'early', friday: '2026-12-11' })
+  assert.deepEqual(fridayRunTiming('2026-12-11', '2026-12-11T09:00:00.000Z'), { phase: 'early', friday: '2026-12-11' })
+  assert.deepEqual(fridayRunTiming('2026-12-11', '2026-12-11T19:30:00.000Z'), { phase: 'open', friday: '2026-12-11' })
+  assert.deepEqual(fridayRunTiming('2026-12-11', '2026-12-12T03:59:00.000Z'), { phase: 'open', friday: '2026-12-11' })
+  assert.deepEqual(fridayRunTiming('2026-12-11', '2026-12-12T04:00:00.000Z'), { phase: 'late', friday: '2026-12-11' })
+  // The real Dec 12 run: the 12:23 PM Friday schedule started 3:09 AM Saturday.
+  assert.deepEqual(fridayRunTiming('2026-12-12', '2026-12-12T10:09:03.000Z'), { phase: 'late', friday: '2026-12-11' })
+  assert.deepEqual(fridayRunTiming('2026-12-13', '2026-12-13T18:00:00.000Z'), { phase: 'late', friday: '2026-12-11' })
+  // Summer time (UTC-6): the window opens at 18:00 UTC.
+  assert.equal(fridayRunTiming('2026-06-19', '2026-06-19T17:59:00.000Z').phase, 'early')
+  assert.equal(fridayRunTiming('2026-06-19', '2026-06-19T18:00:00.000Z').phase, 'open')
 })

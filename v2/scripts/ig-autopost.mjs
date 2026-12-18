@@ -1044,6 +1044,24 @@ async function queuePost(supabase, { date, slot, imageUrl, caption, events, medi
   return data.id
 }
 
+// Where a Friday roundup run's start time falls, in Denver time. GitHub starts
+// scheduled jobs many hours late (on Dec 12 2026 the 12:23 PM Friday run began
+// at 3:09 AM Saturday), so the workflow fires several times from the small hours
+// of Friday and each run decides here whether to post, wait or stand down.
+//   early: before the Friday window (a later run will post)
+//   open:  inside the Friday publish window
+//   late:  after the window closed; `friday` is the Friday it was meant for
+export function fridayRunTiming(localToday, nowIso) {
+  const day = weekdayIndex(localToday)
+  if (day === 4) return { phase: 'early', friday: addDays(localToday, 1) }
+  if (day === 5) {
+    if (nowIso < mdtIso(localToday, FRIDAY_ROUNDUP.time)) return { phase: 'early', friday: localToday }
+    if (nowIso < mdtIso(localToday, FRIDAY_PUBLISH_END)) return { phase: 'open', friday: localToday }
+    return { phase: 'late', friday: localToday }
+  }
+  return { phase: 'late', friday: addDays(localToday, -((day - 5 + 7) % 7)) }
+}
+
 async function hasFridayPost(supabase, date) {
   const posts = await withDataQueryRetries('Friday publish history', signal => supabase
     .from('ig_post_log')
@@ -1254,16 +1272,26 @@ async function main() {
     if (!scheduledFirstAttempt && !manualDispatch) {
       throw new Error('Friday publication requires the first attempt of the scheduled workflow or a manual recovery dispatch')
     }
-    const now = new Date().toISOString()
-    if (today !== localToday || day !== 5) {
-      throw new Error(`Friday roundup started on ${localToday}, not a Friday in Denver; nothing was posted`)
+    if (today !== localToday) {
+      throw new Error(`Friday roundup publication cannot use --date (${today}); it only posts for today in Denver`)
     }
-    if (now < mdtIso(today, FRIDAY_ROUNDUP.time) && !manualDispatch) {
-      console.log('Before the Friday publish window; the later scheduled run will post')
+    const timing = fridayRunTiming(localToday, new Date().toISOString())
+    if (manualDispatch) {
+      if (day !== 5) throw new Error(`Friday roundup started on ${localToday}, not a Friday in Denver; nothing was posted`)
+      if (timing.phase === 'late') {
+        throw new Error(`Friday roundup started after ${FRIDAY_PUBLISH_END} Denver time; the weekend roundup was not posted`)
+      }
+    } else if (timing.phase === 'early') {
+      console.log('Before the Friday publish window; a later scheduled run will post')
       return
-    }
-    if (now >= mdtIso(today, FRIDAY_PUBLISH_END)) {
-      throw new Error(`Friday roundup started after ${FRIDAY_PUBLISH_END} Denver time; the weekend roundup was not posted`)
+    } else if (timing.phase === 'late') {
+      // GitHub can start a scheduled run many hours late. If an earlier run
+      // already posted for that Friday, this one has nothing to do.
+      if (await hasFridayPost(supabaseClient(), timing.friday)) {
+        console.log(`Late start on ${localToday}; the roundup for ${timing.friday} was already posted`)
+        return
+      }
+      throw new Error(`GitHub started this Friday roundup run on ${localToday}, after the ${FRIDAY_PUBLISH_END} Denver cutoff for ${timing.friday}, and no post was logged; nothing was posted`)
     }
   }
   if (!dryRun && !fridayRoundup) await checkTokenHealth()
