@@ -57,8 +57,12 @@ jobs:
           # calendar still builds and publishes, and the "Report failed feeds" job
           # fails the run afterwards so the email still arrives.
           failed=""
+          # SeatGeek saves ~1,000 events one at a time and passed 180s on Dec 18,
+          # so it gets a longer limit than the other feeds.
           for source in ticketmaster seatgeek eventbrite nhcc; do
-            if ! timeout 180s node "scripts/import-$source.mjs"; then
+            limit=180s
+            [ "$source" = seatgeek ] && limit=480s
+            if ! timeout "$limit" node "scripts/import-$source.mjs"; then
               echo "::warning::The $source import failed; its existing events were kept."
               failed="$failed $source"
             fi
