@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CATEGORY_SLUG_MAP, cleanDescription, normalizeRow } from '../v2/lib/events.ts'
 import { fetchFlyers, mirrorHeld } from './flyers.mjs'
-import { clockMinutes, dateLabel, details, filterEvents, localDate, slug } from './calendar.mjs'
+import { clockMinutes, dateLabel, details, fillPhrase, filterEvents, localDate, shortDay, slug, summary, weekendRange } from './calendar.mjs'
 
 const base = fileURLToPath(new URL('./', import.meta.url))
 const publicDir = join(base, '../v2/public')
@@ -16,23 +16,17 @@ const cols = 'id,source,raw,event_date,category,venue_name,venue_slug,neighborho
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const clean = (value, max = 200) => cleanDescription(value, max)?.trim() || null
 const canonical = path => site + path
+const absolute = path => new URL(path, site).href
 
 // ---- SEO helpers: unique titles/descriptions, structured data, freshness ----
 const ld = (...items) => items.filter(Boolean).map(item =>
   `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', ...item }).replace(/</g, '\\u003c')}</script>`).join('')
-const dayFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const monthFmt = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
-const shortDay = date => dayFmt.format(new Date(date + 'T12:00:00Z'))
 const monthYear = date => monthFmt.format(new Date(date + 'T12:00:00Z'))
 const shift = (day, n) => { const d = new Date(day + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10) }
 const clip = (text, max = 155) => {
   const t = String(text ?? '').replace(/\s+/g, ' ').trim()
   return t.length <= max ? t : t.slice(0, max - 1).replace(/\s+\S*$/, '') + '…'
-}
-function weekendRange() {
-  const wd = new Date(today + 'T12:00:00Z').getUTCDay()
-  const fri = shift(today, wd === 6 || wd === 0 ? 0 : 5 - wd), sun = shift(today, (7 - wd) % 7)
-  return fri === sun ? shortDay(fri) : shortDay(fri) + '–' + (fri.slice(5, 7) === sun.slice(5, 7) ? String(Number(sun.slice(8))) : shortDay(sun))
 }
 const offsetCache = new Map()
 function mountainOffset(date) {
@@ -58,7 +52,7 @@ function eventLd(event) {
     location: { '@type': 'Place', name: event.venue || 'Albuquerque, NM', address: { '@type': 'PostalAddress',
       ...(event.address ? { streetAddress: event.address } : {}), addressLocality: 'Albuquerque', addressRegion: 'NM', addressCountry: 'US' } },
     description: clip(event.description || [event.title, dateLabel(event.date), event.venue].filter(Boolean).join(' · '), 300),
-    image: [event.photo ? event.art : site + '/og-image.jpg'],
+    image: [event.photo ? absolute(event.art) : site + '/og-image.jpg'],
     ...(price != null ? { offers: { '@type': 'Offer', url: event.tickets || url, price, priceCurrency: 'USD', availability: 'https://schema.org/InStock' } } : {}) }
 }
 
@@ -154,12 +148,12 @@ async function readEvents(key) {
 }
 
 const nav = [['Events','/events/'],['Tonight','/tonight/'],['This weekend','/weekend/'],['Free','/free/']]
-function layout({ path, title, description, content, extra = '', seoTitle }) {
+function layout({ path, title, description, content, extra = '', seoTitle, image = site + '/og-image.jpg' }) {
   const tabTitle = seoTitle || (path === '/' ? 'ABQ Unplugged — Things to Do in Albuquerque, NM' : title + ' · ABQ Unplugged')
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(tabTitle)}</title><meta name="description" content="${esc(description)}"><link rel="canonical" href="${esc(canonical(path))}">
 <meta name="robots" content="index,follow,max-image-preview:large"><meta property="og:type" content="website"><meta property="og:site_name" content="ABQ Unplugged"><meta name="twitter:card" content="summary_large_image">
-<meta property="og:title" content="${esc(tabTitle)}"><meta property="og:description" content="${esc(description)}"><meta property="og:url" content="${esc(canonical(path))}"><meta property="og:image" content="${site}/og-image.jpg">
+<meta property="og:title" content="${esc(tabTitle)}"><meta property="og:description" content="${esc(description)}"><meta property="og:url" content="${esc(canonical(path))}"><meta property="og:image" content="${esc(image)}">
 <link rel="icon" href="/favicon.ico"><link rel="stylesheet" href="/assets/site.css"><script src="/assets/img.js" defer></script>${extra}</head>
 <body><a class="skip" href="#main">Skip to content</a><header class="mast"><div class="wrap"><a href="/"><img src="/assets/logo.svg" alt="ABQ Unplugged" width="144" height="50"></a><nav class="nav" aria-label="Main">${nav.map(([label, href]) => `<a href="${href}">${label}</a>`).join('')}</nav></div></header>
 <main id="main">${content}</main><footer class="foot"><div class="wrap"><span>Built with love for Albuquerque.</span><a href="/about/">About</a><a href="/submit/">Submit an event</a><a href="/privacy/">Privacy</a><a href="https://www.instagram.com/abqunplugged/">Instagram</a><a href="https://ko-fi.com/stopscrolling">Support ABQ Unplugged</a></div></footer></body></html>`
@@ -185,15 +179,16 @@ ${['date','neighborhood','venue'].map(key => `<input type="hidden" name="${key}"
 
 function listing(path, title, events, query) {
   const matched = filterEvents(events, query, today)
-  const range = weekendRange()
-  const phrase = {
+  const range = weekendRange(today)
+  const phraseTemplate = {
     '/': 'upcoming Albuquerque events', '/events/': 'upcoming Albuquerque events',
-    '/tonight/': 'things to do in Albuquerque tonight', '/weekend/': `Albuquerque events this weekend (${range})`,
+    '/tonight/': 'things to do in Albuquerque tonight', '/weekend/': 'Albuquerque events this weekend ({weekend})',
     '/free/': 'free Albuquerque events', '/this-week/': 'Albuquerque events in the next 7 days',
     '/things-to-do-today/': 'things to do in Albuquerque today',
   }[path] ?? (path.startsWith('/categories/') ? title.toLowerCase() + ' in Albuquerque'
     : path.startsWith('/venues/') ? 'upcoming events at ' + title
     : path.startsWith('/neighborhoods/') ? 'upcoming events in ' + title + ', Albuquerque' : 'upcoming Albuquerque events')
+  const phrase = fillPhrase(phraseTemplate, today)
   const seoTitle = {
     '/': 'Things to Do in Albuquerque: Events This Week · ABQ Unplugged',
     '/events/': `Albuquerque Events Calendar, ${monthYear(today)} · ABQ Unplugged`,
@@ -206,16 +201,12 @@ function listing(path, title, events, query) {
     : path.startsWith('/venues/') ? `Events at ${title}, Albuquerque · ABQ Unplugged`
     : path.startsWith('/neighborhoods/') ? `Things to Do in ${title}, Albuquerque · ABQ Unplugged` : undefined)
   const names = matched.slice(0, 3).map(e => e.title)
-  const mix = Object.entries(matched.reduce((m, e) => (e.category && (m[e.category] = (m[e.category] || 0) + 1), m), {}))
-    .sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, n]) => `${c} (${n})`)
   const fits = n => `${matched.length} ${phrase}${n ? ': ' + names.slice(0, n).join(', ') : ''}. Updated ${shortDay(today)}.`
   const generic = ['/', '/events/'].includes(path)
   const description = !matched.length || generic
     ? `${matched.length ? matched.length + ' upcoming Albuquerque events' : 'Albuquerque events'}: concerts, festivals, comedy, family outings and free things to do. Updated ${shortDay(today)}.`
     : clip([3, 2, 1, 0].map(fits).find(text => text.length <= 155) ?? fits(0))
-  const lead = matched.length
-    ? `${matched.length} ${phrase}${names.length ? ', including ' + names.join(', ') : ''}.${mix.length ? ' Most listed: ' + mix.join(', ') + '.' : ''} Updated ${dateLabel(today)}.`
-    : 'Nothing is listed for this view right now. Browse the full Albuquerque calendar for upcoming events.'
+  const lead = summary(matched, phrase, today)
   const slugOk = k => k && /^[a-z0-9-]+$/.test(k)
   const cats = [...new Set(events.map(e => e.category).filter(Boolean))].sort()
   const hoods = [...new Map(events.filter(e => slugOk(slug(e.neighborhood))).map(e => [slug(e.neighborhood), e.neighborhood])).entries()].sort((a, b) => a[1].localeCompare(b[1]))
@@ -227,7 +218,7 @@ function listing(path, title, events, query) {
     path !== '/' ? crumbs([['Home', '/'], [title, path]]) : null,
     { '@type': 'ItemList', name: seoTitle?.replace(' · ABQ Unplugged', '') || title, numberOfItems: matched.length,
       itemListElement: matched.slice(0, 24).map((e, i) => ({ '@type': 'ListItem', position: i + 1, url: canonical(details(e)), name: e.title })) })
-  return layout({ path, title, seoTitle, description, extra, content: `<section class="hero"><div class="wrap"><p class="eyebrow">Albuquerque, New Mexico</p><h1>${esc(title)}</h1><p>${esc(lead)}</p></div></section>
+  return layout({ path, title, seoTitle, description, extra, content: `<section class="hero"><div class="wrap"><p class="eyebrow">Albuquerque, New Mexico</p><h1>${esc(title)}</h1><p id="lead" data-phrase="${esc(phraseTemplate)}" data-query="${esc(JSON.stringify(query))}">${esc(lead)}</p></div></section>
 <section class="wrap content" aria-labelledby="upcoming"><h2 id="upcoming">Find your next outing</h2><nav class="tabs" aria-label="Quick filters">${nav.map(([label, href]) => `<a href="${href}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
 ${filters(events, query)}
 <p class="count" id="count" aria-live="polite">${matched.length ? matched.length + ' upcoming events' : 'No upcoming events match.'}</p><ul id="cards" class="cards">${matched.slice(0, 24).map(card).join('')}</ul>
@@ -244,7 +235,7 @@ function detail(event) {
   const seoTitle = base.length <= 50 ? base + ' · ABQ Unplugged' : clip(base, 72)
   const meta = [['Date', dateLabel(event.date)],['Time', event.time || 'Time not listed'],['Venue', event.venue],['Address', event.address],['Price',event.price]]
   const extra = ld(eventLd(event), crumbs([['Home', '/'], ['Events', '/events/'], [event.title, path]]))
-  return layout({ path, title: event.title, seoTitle, description, extra, content: `<div class="wrap content"><a href="/events/">← All events</a>
+  return layout({ path, title: event.title, seoTitle, description, extra, image: event.photo ? absolute(event.art) : undefined, content: `<div class="wrap content"><a href="/events/">← All events</a>
 <article class="detail"><p class="tag">${esc(event.category || 'Event')}</p><h1>${esc(event.title)}</h1>${event.photo ? `<img src="${event.art}" alt="" width="950" height="380" referrerpolicy="no-referrer">${event.credit ? `<small class="credit">${esc(event.credit)}</small>` : ''}` : ''}
 <dl>${meta.filter(([,v]) => v).map(([k,v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
 ${event.description ? `<p>${esc(event.description)}</p>` : ''}
@@ -335,7 +326,7 @@ async function build(dir, events) {
     routes.add(prefix)
   }
   await writePage(dir,'/about/',information('/about/','About ABQ Unplugged','An independent guide to things to do around Albuquerque. The public calendar is refreshed weekly.'))
-  await writePage(dir,'/privacy/',information('/privacy/','Privacy','The public calendar runs from static files. It does not require an account or use tracking scripts. Organizer sites and event submissions have their own privacy policies.'))
+  await writePage(dir,'/privacy/',information('/privacy/','Privacy','The public calendar runs from static files. It does not require an account, set cookies, or track you across sites. Visits are counted with Cloudflare Web Analytics, which uses no cookies and does not fingerprint visitors. Organizer sites and event submissions have their own privacy policies.'))
   await writePage(dir,'/submit/',information('/submit/','Submit an event','Share an upcoming Albuquerque area event. Approved submissions can appear in the next weekly refresh.',`<a class="button" href="${legacy}/submit">Open the submission form ↗</a>`))
   await writeFile(join(dir,'404.html'),information('/404','Page not found','The event may have passed, or the page may have moved. Browse the calendar for upcoming events.','<a class="button" href="/events/">Browse events</a>'))
   await writeFile(join(dir,'catalog.json'),JSON.stringify({ refreshed: today, events: events.map(({ description: _d,address: _a,tickets: _t,...event }) => event) }))
