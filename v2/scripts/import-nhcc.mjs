@@ -52,7 +52,9 @@ const limitArg = process.argv.find(a => a.startsWith('--limit='))
 const perRunLimit = limitArg ? parseInt(limitArg.split('=')[1], 10) : 999
 
 const API_BASE = 'https://nhccnm.org/wp-json/tribe/events/v1/events'
-const USER_AGENT = 'ABQUnplugged/2.0 (community aggregator; 4mattcarlson@gmail.com)'
+// Generic client name; no personal address in a public repo or in requests to
+// NHCC. Set CRAWLER_CONTACT (for example a project inbox) to add a contact.
+const USER_AGENT = `community-events-calendar/2.0${process.env.CRAWLER_CONTACT ? ` (+${process.env.CRAWLER_CONTACT})` : ''}`
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY)
 
@@ -252,6 +254,15 @@ async function fetchAllEvents() {
     if (!resp.ok) {
       console.error(`❌ API error: HTTP ${resp.status}`)
       break
+    }
+    const contentType = resp.headers.get('content-type') || ''
+    if (!contentType.includes('json')) {
+      // Say where the request ended up and what page came back, so the log shows
+      // whether NHCC is challenging bots or moved its events API.
+      const body = await resp.text().catch(() => '')
+      const title = body.match(/<title[^>]*>([^<]{0,120})/i)?.[1]?.trim() || 'no title'
+      const moved = resp.redirected ? `, redirected to ${resp.url}` : ''
+      throw new Error(`NHCC returned a web page instead of event data (HTTP ${resp.status}, ${contentType || 'no content type'}${moved}, page title "${title}"). The site may be blocking automated requests, or its events API moved.`)
     }
     const data = await resp.json()
     const events = data.events || []

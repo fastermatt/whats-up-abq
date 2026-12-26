@@ -25,6 +25,8 @@ jobs:
     name: Refresh and build static calendar
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      failed_sources: ${{ steps.refresh.outputs.failed_sources }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,6 +41,7 @@ jobs:
         run: npm ci --legacy-peer-deps --ignore-scripts
 
       - name: Refresh event feeds without model calls
+        id: refresh
         if: github.event_name == 'schedule' || !inputs.snapshot_only
         working-directory: v2
         env:
@@ -47,15 +50,36 @@ jobs:
           TICKETMASTER_API_KEY: ${{ secrets.TICKETMASTER_API_KEY }}
           SEATGEEK_AID: ${{ secrets.SEATGEEK_AID }}
           EVENTBRITE_TOKEN: ${{ secrets.EVENTBRITE_TOKEN }}
+          # Optional contact the NHCC importer adds to its User-Agent (repository variable).
+          CRAWLER_CONTACT: ${{ vars.CRAWLER_CONTACT }}
         run: |
           set -euo pipefail
-          for source in ticketmaster seatgeek eventbrite nhcc; do
-            timeout 180s node "scripts/import-$source.mjs"
-          done
-          timeout 720s node scripts/scrape-abqtodo.mjs --api-only || echo "::warning::ABQtodo community feed did not complete."
-          timeout 180s node scripts/scrape-amp-concerts.mjs || echo "::warning::AMP community feed did not complete."
-          timeout 90s node scripts/cleanup-events.mjs --skip-purge
-          timeout 90s node scripts/dedup-events.mjs --limit=100
+          # No single feed or maintenance step may stop the refresh: NHCC alone
+          # blocked the Dec 4, 11 and 25 builds, and a SeatGeek timeout blocked Dec 18.
+          # A failed step keeps the events already in the database, the calendar
+          # still builds (build.mjs refuses a sparse catalog) and publishes, and
+          # the "Report failed feeds" job fails the run afterwards so the email
+          # still arrives.
+          failed=""
+          attempt() { # attempt <name> <time limit> <command...>
+            local name=$1 limit=$2
+            shift 2
+            if ! timeout "$limit" "$@"; then
+              echo "::warning::$name did not finish; the calendar keeps the events already saved."
+              failed="$failed $name"
+            fi
+          }
+          # SeatGeek saves ~1,000 events one at a time and passed 180s on Dec 18,
+          # so it gets a longer limit than the other feeds.
+          attempt ticketmaster 180s node scripts/import-ticketmaster.mjs
+          attempt seatgeek 480s node scripts/import-seatgeek.mjs
+          attempt eventbrite 180s node scripts/import-eventbrite.mjs
+          attempt nhcc 180s node scripts/import-nhcc.mjs
+          attempt abqtodo 720s node scripts/scrape-abqtodo.mjs --api-only
+          attempt amp 180s node scripts/scrape-amp-concerts.mjs
+          attempt cleanup 90s node scripts/cleanup-events.mjs --skip-purge
+          attempt dedup 90s node scripts/dedup-events.mjs --limit=100
+          echo "failed_sources=${failed# }" >> "$GITHUB_OUTPUT"
 
       - name: Build and verify the public snapshot
         env:
@@ -125,6 +149,20 @@ jobs:
             echo "::error::CLOUDFLARE_PAGES_TOKEN expires in $days days. Roll it in Cloudflare (My Profile > API Tokens > abq-unplugged-pages-deploy > Roll) and update the GitHub secret."
             exit 1
           fi
+
+  feed-report:
+    name: Report failed feeds
+    needs: [weekly, publish]
+    if: always() && needs.weekly.outputs.failed_sources != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Fail the run when a feed import failed
+        env:
+          FAILED: ${{ needs.weekly.outputs.failed_sources }}
+        run: |
+          echo "::error::These refresh steps failed; the events already in the database were kept for them: $FAILED"
+          exit 1
 
   keepalive:
     # GitHub switches off scheduled workflows in a public repo after 60 days with
