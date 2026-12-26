@@ -5,11 +5,33 @@ export const localDate = (now = new Date()) => dateKey.format(now)
 export const dateLabel = (date) => label.format(new Date(date + 'T12:00:00Z'))
 export const slug = (name) => (name ?? '').toLowerCase().replace(/&/g, ' ').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 export const details = (event) => '/events/' + encodeURIComponent(event.id) + '/'
+const short = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+export const shortDay = (date) => short.format(new Date(date + 'T12:00:00Z'))
 
 function offset(day, n) {
   const d = new Date(day + 'T12:00:00Z')
   d.setUTCDate(d.getUTCDate() + n)
   return d.toISOString().slice(0, 10)
+}
+
+// The coming Friday through Sunday as shown in page text ("Jan 1–3"); just Sunday once only Sunday is left.
+export function weekendRange(today = localDate()) {
+  const weekday = new Date(today + 'T12:00:00Z').getUTCDay()
+  const fri = offset(today, weekday === 6 || weekday === 0 ? 0 : 5 - weekday), sun = offset(today, (7 - weekday) % 7)
+  return fri === sun ? shortDay(fri) : shortDay(fri) + '–' + (fri.slice(5, 7) === sun.slice(5, 7) ? String(Number(sun.slice(8))) : shortDay(sun))
+}
+
+// Listing phrases can name the weekend as {weekend}, filled in for the day the page is read.
+export const fillPhrase = (phrase, today = localDate()) => String(phrase ?? '').replace('{weekend}', () => weekendRange(today))
+
+// The sentence under a listing title. `refreshed` is the day the catalog was built.
+export function summary(matched, phrase, refreshed) {
+  if (!matched.length) return 'Nothing is listed for this view right now. Browse the full Albuquerque calendar for upcoming events.'
+  const names = matched.slice(0, 3).map(e => e.title)
+  const counts = {}
+  for (const e of matched) if (e.category) counts[e.category] = (counts[e.category] || 0) + 1
+  const mix = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, n]) => `${c} (${n})`)
+  return `${matched.length} ${phrase}${names.length ? ', including ' + names.join(', ') : ''}.${mix.length ? ' Most listed: ' + mix.join(', ') + '.' : ''} Updated ${dateLabel(refreshed)}.`
 }
 
 export function clockMinutes(time) {

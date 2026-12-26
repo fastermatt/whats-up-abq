@@ -1,10 +1,11 @@
-import { dateLabel, details, filterEvents, slug } from './calendar.mjs'
+import { dateLabel, details, fillPhrase, filterEvents, localDate, slug, summary } from './calendar.mjs'
 
 const form = document.querySelector('#filters')
 const cards = document.querySelector('#cards')
 const count = document.querySelector('#count')
 const more = document.querySelector('#more')
 const template = document.querySelector('#event-card')
+const lead = document.querySelector('#lead')
 const params = new URLSearchParams(location.search)
 if (params.get('free') === '1' && !params.has('price')) params.set('price', 'free')
 if (params.get('time') === 'weekend') params.set('time', 'this-weekend')
@@ -37,11 +38,23 @@ function render({ append = false } = {}) {
   more.hidden = matching.length <= shown
 }
 
+// The sentence under the title is written on refresh day. On later days, restate it for today so it
+// matches the cards (a Thursday build must not say "tonight" about Thursday on Saturday).
+function restateLead(refreshed) {
+  const today = localDate()
+  if (!lead?.dataset.phrase || !refreshed || refreshed === today) return
+  try {
+    lead.textContent = summary(filterEvents(events, JSON.parse(lead.dataset.query || '{}'), today), fillPhrase(lead.dataset.phrase, today), refreshed)
+  } catch { /* keep the text from the build */ }
+}
+
 try {
   const response = await fetch('/catalog.json')
   if (!response.ok) throw new Error('Catalog unavailable')
-  events = (await response.json()).events
+  const catalog = await response.json()
+  events = catalog.events
   render()
+  restateLead(catalog.refreshed)
   more.addEventListener('click', () => { shown += 24; render({ append: true }) })
   form.addEventListener('submit', event => {
     event.preventDefault()
